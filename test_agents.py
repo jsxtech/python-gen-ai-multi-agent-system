@@ -114,12 +114,16 @@ def test_clear_history():
     assert agent.history == []
 
 
-def test_context_injected_into_system_prompt():
+def test_context_stays_in_current_user_message():
     agent = _make_chat_agent()
     _set_completion(agent, "ok")
     agent.respond("hi", context="Relevant context: foo")
     sent = agent.client.chat.completions.create.call_args.kwargs["messages"]
-    assert "Relevant context: foo" in sent[0]["content"]
+    assert sent[0]["content"] == agent.system_prompt
+    assert sent[-1]["role"] == "user"
+    assert "Relevant context: foo" in sent[-1]["content"]
+    assert sent[-1]["content"].endswith("hi")
+    assert agent.history[0]["content"] == "hi"
 
 
 # ---------------------------------------------------------------------------
@@ -223,4 +227,34 @@ def test_process_with_rag_injects_context():
     result = system.process("hi")
     assert result == "answer"
     sent = system.chat_agent.client.chat.completions.create.call_args.kwargs["messages"]
-    assert "doc1 doc2" in sent[0]["content"]
+    assert "doc1 doc2" in sent[-1]["content"]
+
+
+def test_zero_history_disables_retention():
+    agent = _make_chat_agent(max_history=0)
+    _set_completion(agent, "ok")
+    assert agent.respond("hello") == "ok"
+    assert agent.history == []
+
+
+def test_missing_choices_leave_history_unchanged():
+    agent = _make_chat_agent()
+    agent.client.chat.completions.create.return_value.choices = []
+    with pytest.raises(RuntimeError, match="no choices"):
+        agent.respond("hello")
+    assert agent.history == []
+
+
+def test_explicit_empty_ids_are_rejected():
+    agent = _make_rag_agent()
+    with pytest.raises(ValueError, match="ids length"):
+        agent.add_documents(["hello"], ids=[])
+    agent.collection.upsert.assert_not_called()
+
+
+def test_count_failure_is_wrapped():
+    agent = _make_rag_agent()
+    agent.collection.count.side_effect = OSError("offline")
+    with pytest.raises(RuntimeError, match="Search failed") as error:
+        agent.search("hello")
+    assert isinstance(error.value.__cause__, OSError)
